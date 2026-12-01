@@ -658,7 +658,8 @@ class FlowMatching(nn.Module):
             task.xl is not None
             and task.xu is not None
             and (
-                isinstance(task.problem, DTLZ)
+                task.is_continuous
+                or isinstance(task.problem, DTLZ)
                 or isinstance(task.problem, SyntheticProblem)
             )
         ):

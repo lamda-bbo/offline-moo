@@ -2,11 +2,13 @@ import importlib
 import re
 from typing import Optional, Union
 
+import numpy as np
+
+from off_moo_bench.datasets.continuous_dataset import ContinuousDataset
 from off_moo_bench.datasets.dataset_builder import DatasetBuilder
 from off_moo_bench.datasets.discrete_dataset import DiscreteDataset
 from off_moo_bench.datasets.sequence_dataset import SequenceDataset
 from off_moo_bench.disk_resource import DiskResource
-from off_moo_bench.evaluation.metrics import hv
 from off_moo_bench.problem.base import BaseProblem
 
 # used to determine the name of a dataset that is sharded to disk
@@ -115,6 +117,16 @@ class Task(object):
                 is_absolute=False,
                 disk_target=name,
             )
+
+    @property
+    def is_continuous(self):
+        """Attribute that specifies whether the task dataset is continuous
+        determined by whether the dataset instance task.dataset inherits
+        from ContinuousDataset
+
+        """
+
+        return isinstance(self.dataset, ContinuousDataset)
 
     @property
     def is_discrete(self):
@@ -683,7 +695,22 @@ class Task(object):
             raise ValueError("only supported on discrete datasets")
         return self.dataset.to_logits(x)
 
-    def predict(self, x_batch, **kwargs):
+    @staticmethod
+    def _clip_continuous_x(x_batch, xl, xu):
+        orig_dtype = (
+            x_batch.dtype
+            if isinstance(x_batch, np.ndarray)
+            and np.issubdtype(x_batch.dtype, np.floating)
+            else None
+        )
+        lb = np.minimum(xl, xu)
+        ub = np.maximum(xl, xu)
+        clipped = np.clip(x_batch, lb, ub)
+        if orig_dtype is not None:
+            clipped = clipped.astype(orig_dtype, copy=False)
+        return clipped
+
+    def predict(self, x_batch, repair_boundary: bool = True, **kwargs):
         """a function that accepts a batch of design values 'x' as input and
         for each design computes a prediction value 'y' which corresponds
         to the score in a model-based optimization problem
@@ -694,6 +721,9 @@ class Task(object):
             a batch of design values 'x' that will be given as input to the
             oracle model in order to obtain a prediction value 'y' for
             each 'x' which is then returned
+        repair_boundary: bool
+            whether to clamp continuous design values 'x' into [xl, xu]
+            before querying the ground-truth oracle (default: True)
 
         Returns:
 
@@ -710,8 +740,18 @@ class Task(object):
         #             x_batch.shape[0], -1, self.dataset.num_classes - 1
         #         )
 
+        can_repair_continuous = (
+            repair_boundary
+            and self.is_continuous
+            and self.xl is not None
+            and self.xu is not None
+        )
+
         if not self.forbidden_normalize_x:
             if self.problem.requires_normalized_x and not self.is_normalized_x:
+                if can_repair_continuous:
+                    x_batch = self._clip_continuous_x(x_batch, self.xl, self.xu)
+                    can_repair_continuous = False
                 x_batch = self.normalize_x(x_batch)
             elif not self.problem.requires_normalized_x and self.is_normalized_x:
                 x_batch = self.denormalize_x(x_batch)
@@ -720,5 +760,13 @@ class Task(object):
             self.map_to_integers()
             x_batch = self.to_integers(x_batch)
             self.map_to_logits()
+
+        if can_repair_continuous:
+            if self.problem.requires_normalized_x and not self.forbidden_normalize_x:
+                xl_bound = self.normalize_x(self.xl)
+                xu_bound = self.normalize_x(self.xu)
+            else:
+                xl_bound, xu_bound = self.xl, self.xu
+            x_batch = self._clip_continuous_x(x_batch, xl_bound, xu_bound)
 
         return self.problem.evaluate(x_batch, **kwargs)
