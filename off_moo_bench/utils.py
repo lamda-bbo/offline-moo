@@ -61,7 +61,9 @@ def get_N_nondominated_indices(Y, num_ret, fronts=None) -> List[int]:
     if num_ret == 0:
         return []
     if fronts is None:
-        fronts = NonDominatedSorting().do(Y, return_rank=True, n_stop_if_ranked=num_ret)
+        fronts = NonDominatedSorting().do(
+            Y, return_rank=True, n_stop_if_ranked=num_ret
+        )[0]
     indices_cnt = 0
     indices_select = []
     for front in fronts:
@@ -80,7 +82,7 @@ def get_N_nondominated_indices(Y, num_ret, fronts=None) -> List[int]:
             d = np.zeros(len(front))
             d[is_unique] = _d
             I = np.argsort(d)[-n_keep:]
-            indices_select += [int(i) for i in I]
+            indices_select += [int(front[i]) for i in I]
             break
 
     return indices_select
